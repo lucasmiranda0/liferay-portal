@@ -6,6 +6,7 @@
 import {Locator, Page, expect, mergeTests} from '@playwright/test';
 
 import {captchaConfigPageTest} from '../../../fixtures/captchaConfigPageTest';
+import {dataApiHelpersTest} from '../../../fixtures/dataApiHelpersTest';
 import {loginTest} from '../../../fixtures/loginTest';
 import {passwordPoliciesAdminPageTest} from '../../../fixtures/passwordPoliciesAdminConfigPageTest';
 import {systemSettingsPageTest} from '../../../fixtures/systemSettingsPageTest';
@@ -14,6 +15,7 @@ import {TPasswordPolicy} from '../../../helpers/PasswordPolicyApiHelper';
 import {liferayConfig} from '../../../liferay.config';
 import {SystemSettingsPage} from '../../../pages/configuration-admin-web/SystemSettingsPage';
 import {PasswordPoliciesAdminPage} from '../../../pages/password-policies-admin-web/PasswordPoliciesAdminPage';
+import {getRandomInt} from '../../../utils/getRandomInt';
 import getRandomString from '../../../utils/getRandomString';
 import performLogin, {
 	performLoginViaApi,
@@ -22,6 +24,7 @@ import performLogin, {
 
 export const test = mergeTests(
 	captchaConfigPageTest,
+	dataApiHelpersTest,
 	loginTest(),
 	passwordPoliciesAdminPageTest,
 	systemSettingsPageTest,
@@ -357,6 +360,62 @@ test(
 		await expect(requiredPasswordResetCheckbox).toBeDisabled();
 
 		await expect(requiredPasswordResetCheckbox).toBeChecked();
+	}
+);
+
+test(
+	'Test XSS vulnerability in password policy name when assigning members to another password policy',
+	{tag: '@LPD-118215'},
+	async ({apiHelpers, page, passwordPoliciesAdminConfigPage}) => {
+		const xssString = `AnyName${getRandomInt()}<img src=x onerror="alert('xss')">`;
+
+		const passwordPolicy =
+			await apiHelpers.jsonWebServicesPasswordPolicy.addPasswordPolicy(
+				xssString
+			);
+
+		const user = await apiHelpers.headlessAdminUser.postUserAccount();
+
+		await apiHelpers.jsonWebServicesPasswordPolicy.addPasswordPolicyUsers(
+			passwordPolicy.passwordPolicyId,
+			[Number(user.id)]
+		);
+
+		const organization =
+			await apiHelpers.headlessAdminUser.postOrganization();
+
+		await apiHelpers.jsonWebServicesPasswordPolicy.addPasswordPolicyOrganizations(
+			passwordPolicy.passwordPolicyId,
+			[Number(organization.id)]
+		);
+
+		page.on('dialog', async (dialog) => {
+			if (dialog.type() === 'alert') {
+				throw new Error('XSS');
+			}
+		});
+
+		for (const [memberType, keywords] of [
+			['Users', user.alternateName],
+			['Organizations', organization.name],
+		] as const) {
+			await passwordPoliciesAdminConfigPage.goTo();
+
+			const iframe =
+				await passwordPoliciesAdminConfigPage.openAddAssigneesModal(
+					'Default Password Policy',
+					memberType
+				);
+
+			await iframe.getByRole('searchbox').fill(keywords);
+			await iframe.getByRole('searchbox').press('Enter');
+
+			await expect(
+				iframe.getByRole('link', {exact: true, name: xssString})
+			).toBeAttached();
+
+			await page.getByRole('button', {name: 'Cancel'}).click();
+		}
 	}
 );
 
